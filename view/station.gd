@@ -18,10 +18,18 @@ func setup(the_sim: GameSim, the_sfx: Sfx) -> void:
 	sim = the_sim
 	sfx = the_sfx
 	build()
+	near(false)
 
 
 func build() -> void:
 	pass
+
+
+## Small parts throw shadows only when seen from close by.
+func near(yes: bool) -> void:
+	for m: MeshInstance3D in find_children("*", "MeshInstance3D", true, false):
+		if m.mesh != null and m.mesh.get_aabb().get_longest_axis_size() < 0.2:
+			m.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON if yes else GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 
 
 ## Called every frame, close-up or not, so the shop view shows the same pots cooking.
@@ -30,6 +38,11 @@ func show_state(_dt: float) -> void:
 
 
 func press(_spot: String) -> void:
+	pass
+
+
+## E or Space while standing here.
+func beat() -> void:
 	pass
 
 

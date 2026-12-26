@@ -34,7 +34,7 @@ exports.tea = async (t) => {
 exports.save = async (t) => {
   const { page, wait, shot, fps } = t;
   await page.keyboard.press('b'); await wait(900);
-  await page.mouse.click(1109, 320); await wait(200);
+  for (const [x, y] of [[1115, 272], [628, 175], [861, 548]]) { await page.mouse.move(x, y); await page.mouse.down(); await wait(90); await page.mouse.up(); await wait(500); }
   await page.mouse.move(700, 480); await wait(200); await shot(1);
   await page.mouse.click(700, 480); await wait(300);
   await page.keyboard.press('b'); await wait(300);
@@ -66,4 +66,43 @@ exports.pick = async (t) => {
   await page.mouse.down(); await wait(120); await page.mouse.up(); await wait(1500);
   console.log('callback set:', await page.evaluate(() => typeof window.pasalPicked));
   await page.screenshot({ path: 'shots/w_pick.png' });
+};
+
+const putter = (page) => {
+  const put = async (file) => page.evaluate(async (text) => {
+    const db = await new Promise((r, j) => { const q = indexedDB.open('/userfs'); q.onsuccess = () => r(q.result); q.onerror = j; });
+    const store = db.transaction('FILE_DATA', 'readwrite').objectStore('FILE_DATA');
+    const keys = await new Promise(r => { const q = store.getAllKeys(); q.onsuccess = () => r(q.result); });
+    const key = keys.find(k => k.endsWith('pasal_save.json')); if (!key) return 'no save among ' + keys;
+    store.put({ timestamp: new Date(), mode: 33206, contents: new TextEncoder().encode(text) }, key);
+    return new Promise(r => { store.transaction.oncomplete = () => r('stored ' + key); });
+  }, require('fs').readFileSync(file, 'utf8'));
+  return put;
+};
+
+// Loads a prepared day 9 shop through the browser's own storage, then looks around and cooks.
+exports.late = async (t) => {
+  const { page, wait, shot, fps } = t;
+  await wait(1500); console.log(await putter(page)('shots/late.json'));
+  await page.reload(); await page.waitForFunction(() => { const s = document.getElementById('status'); return !s || getComputedStyle(s).visibility === 'hidden' || getComputedStyle(s).display === 'none'; }, null, { timeout: 30000 });
+  await wait(1200); await shot(1);
+  await page.keyboard.press('Enter'); await wait(1000); await page.keyboard.press('F3'); await wait(300);
+  console.log('day 9 shop:', await fps()); await shot(2);
+  await page.keyboard.press('m'); await wait(400); await shot(3); await page.keyboard.press('q'); await wait(300);
+  const hold = t.hold; await hold('d', 500); await hold('s', 150);
+  await page.keyboard.down('d'); await wait(700); await page.keyboard.up('d'); await wait(200); await shot(4);
+};
+
+// The biggest shop: opens the furniture shop, then a busy day with staff, football and pool.
+exports.bar = async (t) => {
+  const { page, wait, shot, fps, hold } = t;
+  await wait(1500); console.log(await putter(page)('shots/bar.json'));
+  await page.reload(); await page.waitForFunction(() => { const s = document.getElementById('status'); return !s || getComputedStyle(s).visibility === 'hidden' || getComputedStyle(s).display === 'none'; }, null, { timeout: 30000 });
+  await wait(1200); await page.keyboard.press('Enter'); await wait(800); await page.keyboard.press('F3'); await wait(300);
+  console.log('before opening:', await fps());
+  await page.keyboard.press('f'); await wait(200); console.log('furniture shop:', await fps()); await shot(1);
+  await page.keyboard.press('q'); await wait(300);
+  await hold('s', 1230); await hold('a', 410); await page.keyboard.press('e'); await wait(11000);
+  console.log('open:', await fps()); await shot(2);
+  await wait(6000); console.log('busy:', await fps()); await shot(3);
 };

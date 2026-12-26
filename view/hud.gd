@@ -6,9 +6,11 @@ signal start_pressed(pace: float)
 signal continue_pressed(saved: Dictionary)
 signal next_day_pressed
 signal resume_pressed
+signal furnish_pressed(kind: String, color: int)
 
 
 var can_close := false
+var place_name := "Pasal"
 var sim: GameSim
 var camera: Camera3D
 var paint := Control.new()
@@ -28,6 +30,7 @@ var _overlay: ColorRect
 var _overlay_box: VBoxContainer
 var _fps: Label
 var _floats: Array[Dictionary] = []
+var _lines := {}  ## customer id to {text, left}: what people are saying
 
 
 func setup(the_sim: GameSim, cam: Camera3D) -> void:
@@ -99,13 +102,13 @@ func close_overlay() -> void:
 	_overlay.visible = false
 
 
-const HELP := "WASD  walk      E  use or pick up      Q  put down or step back\nMouse  cook      Wheel  zoom, or change the flame      Z, C  turn the view\nN  notebook      B  arrange the shop, before opening"
+const HELP := "WASD  walk      E  use or pick up      Q  put down or step back\nMouse  cook      Wheel  zoom, or change the flame      Z, C  turn the view\nN  notebook      M  menu board      B  arrange the shop      F  furniture shop"
 
 
 func show_start(saved: Dictionary) -> void:
 	sheet()
 	_line("पसल", 64, Ui.RED)
-	_line("Your own tea and momo shop. Buy, cook, serve, and pay the rent at the end of the week.", 20)
+	_line("Your uncle lent you Rs5,000 and a bare room with a stove. You have 21 days to make it a shop, and to pay him back.", 20)
 	_line(HELP, 18, Ui.INK.lightened(0.2))
 	if not Store.will_last():
 		_line("This browser window will not keep your shop. Download a save file from the pause screen before you leave.", 17, Ui.RED)
@@ -161,6 +164,11 @@ func float_text(at: Vector3, text: String, color: Color) -> void:
 	_floats.append({"at": at, "text": text, "color": color, "age": 0.0})
 
 
+## Someone says a whole sentence. It stays over their head for a while.
+func say(id: int, text: String) -> void:
+	_lines[id] = {"text": text, "left": 3.0 + text.length() * 0.055}
+
+
 func refresh(dt: float, station: Station, prompt: String, goal: String, mouse: Vector2) -> void:
 	var state := "getting ready"
 	if sim.phase == GameSim.Phase.OPEN:
@@ -168,7 +176,7 @@ func refresh(dt: float, station: Station, prompt: String, goal: String, mouse: V
 		state = "%d still to serve" % left
 	var rent := sim.days_to_rent()
 	state += "      rent %s" % ("tonight" if rent == 0 else "in %d day%s" % [rent, "" if rent == 1 else "s"])
-	_top.text = "Day %d      %s      %s" % [sim.day, Ui.rupees(sim.cash), state]
+	_top.text = "Day %d      %s      %s      %s" % [sim.day, place_name, Ui.rupees(sim.cash), state]
 	_goal.text = goal
 	_goal_box.visible = goal != "" and station == null and not overlay_open()
 	_goal_box.reset_size()
@@ -187,6 +195,10 @@ func refresh(dt: float, station: Station, prompt: String, goal: String, mouse: V
 			_spot.reset_size()
 			var edge := paint.size.x - _spot.size.x - 12.0
 			_spot.position = Vector2(clampf(at.x - _spot.size.x / 2, 320.0, maxf(edge, 320.0)), mouse.y - 70)
+	for id: int in _lines.keys():
+		_lines[id].left -= dt
+		if _lines[id].left <= 0.0:
+			_lines.erase(id)
 	for f in _floats:
 		f.age += dt
 	_floats = _floats.filter(func(f: Dictionary) -> bool: return f.age < 2.2)
@@ -230,7 +242,7 @@ func _draw_world() -> void:
 		return
 	var slip_x := paint.size.x - 16.0
 	for c in sim.customers:
-		if c.state == Customer.State.LEAVING or c.state == Customer.State.GONE:
+		if c.state in [Customer.State.LEAVING, Customer.State.GONE, Customer.State.SMOKING_OUT, Customer.State.TO_POOL, Customer.State.PLAYING]:
 			continue
 		var head := camera.unproject_position(Vector3(c.pos.x, 1.75, c.pos.y))
 		var close: bool = (camera as IsoCamera).close_up
@@ -245,6 +257,13 @@ func _draw_world() -> void:
 			_say(head, "...")
 		elif not close and c.state == Customer.State.EATING:
 			_say(head, Quality.word(c.satisfaction))
+		elif not close and c.state == Customer.State.ASKING:
+			_say(head, "Can I pay you later?")
+	# Speech goes on top of every bubble.
+	for c in sim.customers:
+		if _lines.has(c.id) and not (camera as IsoCamera).close_up:
+			var head := camera.unproject_position(Vector3(c.pos.x, 1.75, c.pos.y))
+			_speech(head - Vector2(0, 58 if c.state == Customer.State.WAITING else 30), _lines[c.id].text)
 	for f in _floats:
 		var p := camera.unproject_position(f.at) - Vector2(0, f.age * 34.0)
 		var color: Color = f.color
@@ -282,11 +301,56 @@ func _slip(at: Vector2, c: Customer) -> void:
 
 
 func _icon(at: Vector2, kind: String, s: float) -> void:
-	if kind == "tea":
-		paint.draw_colored_polygon(PackedVector2Array([at + Vector2(-10, -8) * s, at + Vector2(10, -8) * s, at + Vector2(7, 13) * s, at + Vector2(-7, 13) * s]), Color("b07443"))
+	if kind == "chowmein":
+		paint.draw_line(at + Vector2(-17, 11) * s, at + Vector2(17, 11) * s, Ui.INK, 3.0 * s, true)
+		for i in 5:
+			var p := at + Vector2(-9 + i * 4.5, 3 - 4 * sin(i * PI / 4)) * s
+			paint.draw_arc(p, 6.5 * s, 0, TAU, 16, Color("b9791f") if i % 2 == 0 else Color("dca041"), 2.8 * s, true)
+		paint.draw_line(at + Vector2(-5, -3) * s, at + Vector2(1, 2) * s, Color("4d7d3a"), 3.0 * s, true)
+		return
+	if kind in ["tea", "black"]:
+		paint.draw_colored_polygon(PackedVector2Array([at + Vector2(-10, -8) * s, at + Vector2(10, -8) * s, at + Vector2(7, 13) * s, at + Vector2(-7, 13) * s]), Color("b9804f") if kind == "tea" else Color("5f2410"))
 		paint.draw_line(at + Vector2(-11, -8) * s, at + Vector2(11, -8) * s, Ui.INK, 2.5 * s, true)
 		for x: float in [-4.0, 4.0]:
 			paint.draw_line(at + Vector2(x, -12) * s, at + Vector2(x + 2, -18) * s, Ui.INK.lightened(0.4), 2.0 * s, true)
+		return
+	var color := Color(Dishes.ALL[kind].color)
+	if kind in ["coffee", "latte"]:
+		paint.draw_line(at + Vector2(-15, 12) * s, at + Vector2(15, 12) * s, Ui.INK, 3.0 * s, true)
+		paint.draw_arc(at + Vector2(10, 0) * s, 5.0 * s, -PI / 2, PI / 2, 12, Ui.INK, 2.5 * s, true)
+		paint.draw_colored_polygon(PackedVector2Array([at + Vector2(-11, -8) * s, at + Vector2(11, -8) * s, at + Vector2(7, 10) * s, at + Vector2(-7, 10) * s]), Color("d9cdb8"))
+		paint.draw_line(at + Vector2(-10, -7) * s, at + Vector2(10, -7) * s, color, 6.0 * s, true)
+		return
+	if Dishes.ALL[kind].get("cold", false):
+		var top := -4.0 if kind == "raksi" else -16.0
+		paint.draw_rect(Rect2(at + Vector2(-9, top) * s, Vector2(18, 14 - top) * s), Ui.INK)
+		paint.draw_rect(Rect2(at + Vector2(-7, top + 1) * s, Vector2(14, 11 - top) * s), color)
+		if kind == "beer":
+			paint.draw_rect(Rect2(at + Vector2(-9, -18) * s, Vector2(18, 7) * s), Color.WHITE)
+		elif kind != "raksi":
+			paint.draw_circle(at + Vector2(9, -15) * s, 5.0 * s, Color("d9c12e"), true, -1.0, true)
+		return
+	if kind != "momo":
+		paint.draw_line(at + Vector2(-17, 11) * s, at + Vector2(17, 11) * s, Ui.INK, 3.0 * s, true)
+		match kind:
+			"fried_rice":
+				paint.draw_colored_polygon(PackedVector2Array([at + Vector2(-14, 9) * s, at + Vector2(-8, -4) * s, at + Vector2(0, -8) * s, at + Vector2(8, -4) * s, at + Vector2(14, 9) * s]), Color("d9bd7c"))
+				for i in 4:
+					paint.draw_circle(at + Vector2(-7 + i * 5, 2 - (i % 2) * 4) * s, 1.9 * s, Color("4d7d3a") if i % 2 == 0 else Ui.RED)
+			"sekuwa":
+				for i in 2:
+					var y := -6.0 + i * 10.0
+					paint.draw_line(at + Vector2(-18, y) * s, at + Vector2(18, y) * s, Color("b98f4a"), 2.0 * s, true)
+					for j in 4:
+						paint.draw_rect(Rect2(at + Vector2(-13 + j * 7, y - 3.5) * s, Vector2(5.5, 7) * s), color)
+			"samosa":
+				for x: float in [-7.0, 7.0]:
+					paint.draw_colored_polygon(PackedVector2Array([at + Vector2(x - 9, 9) * s, at + Vector2(x + 9, 9) * s, at + Vector2(x, -8) * s]), color)
+			"cake":
+				paint.draw_rect(Rect2(at + Vector2(-11, -5) * s, Vector2(22, 14) * s), color)
+				paint.draw_rect(Rect2(at + Vector2(-11, 0) * s, Vector2(22, 3) * s), Color("f5e6cf"))
+				paint.draw_rect(Rect2(at + Vector2(-11, -8) * s, Vector2(22, 4) * s), Color.WHITE)
+				paint.draw_circle(at + Vector2(0, -10) * s, 3.5 * s, Ui.RED, true, -1.0, true)
 		return
 	paint.draw_line(at + Vector2(-17, 11) * s, at + Vector2(17, 11) * s, Ui.INK, 3.0 * s, true)
 	for x: float in [-9.0, 9.0, 0.0]:
@@ -303,6 +367,18 @@ func _say(at: Vector2, text: String) -> void:
 	box.set_corner_radius_all(9)
 	paint.draw_style_box(box, Rect2(at + Vector2(-w / 2 - 10, -28), Vector2(w + 20, 28)))
 	paint.draw_string(_font(), at + Vector2(-w / 2, -8), text, HORIZONTAL_ALIGNMENT_LEFT, -1, 18, Ui.INK)
+
+
+func _speech(at: Vector2, text: String) -> void:
+	var size := _font().get_multiline_string_size(text, HORIZONTAL_ALIGNMENT_CENTER, 270, 18)
+	at.x = clampf(at.x, size.x / 2 + 16, paint.size.x - size.x / 2 - 16)
+	var box := StyleBoxFlat.new()
+	box.bg_color = Color("fff9e8")
+	box.border_color = Ui.INK.lightened(0.4)
+	box.set_border_width_all(1)
+	box.set_corner_radius_all(11)
+	paint.draw_style_box(box, Rect2(at - Vector2(size.x / 2 + 12, size.y + 14), size + Vector2(24, 12)))
+	paint.draw_multiline_string(_font(), at - Vector2(size.x / 2, size.y - 9), text, HORIZONTAL_ALIGNMENT_CENTER, size.x + 1, 18, -1, Ui.INK)
 
 
 func _write(at: Vector2, text: String, size: int, color: Color, outline: bool) -> void:

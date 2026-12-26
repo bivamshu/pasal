@@ -9,9 +9,9 @@ var _next := 0
 
 
 func _ready() -> void:
-	for n in ["sizzle", "clink", "put", "coin", "fold", "done", "no", "spoon", "splash", "bell", "knob", "sigh", "step"]:
+	for n in ["sizzle", "clink", "put", "coin", "fold", "done", "no", "spoon", "splash", "bell", "knob", "sigh", "step", "chop", "toss", "clang", "cheer", "pool", "shake"]:
 		_streams[n] = load("res://assets/sfx/%s.wav" % n)
-	for n in ["boil", "foam", "steam", "pour", "street"]:
+	for n in ["boil", "foam", "steam", "pour", "street", "fry"]:
 		var s := load("res://assets/sfx/%s.wav" % n) as AudioStreamWAV
 		s = s.duplicate()
 		s.loop_mode = AudioStreamWAV.LOOP_FORWARD

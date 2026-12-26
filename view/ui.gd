@@ -54,8 +54,8 @@ static func button(parent: Node, text: String, size := 24) -> Button:
 		box.set_corner_radius_all(8)
 		box.content_margin_left = size
 		box.content_margin_right = size
-		box.content_margin_top = 6
-		box.content_margin_bottom = 6
+		box.content_margin_top = 6 if size > 17 else 2
+		box.content_margin_bottom = 6 if size > 17 else 2
 		b.add_theme_stylebox_override(state, box)
 	for state: String in ["font_color", "font_hover_color", "font_pressed_color", "font_focus_color"]:
 		b.add_theme_color_override(state, PAPER)
@@ -75,4 +75,7 @@ static func clear(box: Node) -> void:
 
 
 static func rupees(v: float) -> String:
-	return ("-" if v < -0.5 else "") + "Rs%d" % absi(roundi(v))
+	var n := str(absi(roundi(v)))
+	if n.length() > 3:
+		n = n.left(-3) + "," + n.right(3)
+	return ("-" if v < -0.5 else "") + "Rs" + n

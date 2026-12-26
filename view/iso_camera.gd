@@ -8,12 +8,14 @@ var focus := Vector3(3.5, 0, 2.5)
 var yaw := PI / 4  ## where the shop view is turned to
 var zoom := 7.0
 var close_up := false
+var farthest := 10.0  ## how far out the wheel goes, more in a bigger shop
 var _at := focus
 var _yaw := yaw
 var _pitch := deg_to_rad(38)
 var _size := zoom
 var _want_focus := focus
 var _want_size := zoom
+var _close_yaw := 0.0
 
 
 func _ready() -> void:
@@ -28,10 +30,11 @@ func turn(steps: int) -> void:
 
 
 func zoom_by(steps: float) -> void:
-	zoom = clampf(zoom + steps * 0.7, 4.0, 10.0)
+	zoom = clampf(zoom + steps * 0.7, 4.0, farthest)
 
 
-func look_close(at: Vector3, view_size: float) -> void:
+func look_close(at: Vector3, view_size: float, turned := 0.0) -> void:
+	_close_yaw = turned
 	close_up = true
 	_want_focus = at
 	_want_size = view_size
@@ -50,7 +53,7 @@ func _process(dt: float) -> void:
 	var k := 1.0 - exp(-11.0 * dt)
 	_at = _at.lerp(_want_focus if close_up else focus, k)
 	_size = lerpf(_size, _want_size if close_up else zoom, k)
-	_yaw = lerp_angle(_yaw, 0.0 if close_up else yaw, k)
+	_yaw = lerp_angle(_yaw, _close_yaw if close_up else yaw, k)
 	_pitch = lerpf(_pitch, deg_to_rad(56.0 if close_up else 38.0), k)
 	_place()
 

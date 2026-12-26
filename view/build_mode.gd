@@ -5,6 +5,8 @@ extends Node3D
 const FITS := Color("7fae5c")
 const BLOCKED := Color("d2543f")
 
+signal shop_wanted(tab: String)
+
 var active := false
 var _sim: GameSim
 var _room: Room
@@ -16,6 +18,7 @@ var _held := {}  ## kind, id (-1 when it is new), turn
 var _ghost: Node3D
 var _at := {}  ## pos, turn and why ("" when it fits)
 var _hovered := -1
+var _zoom := 7.0
 
 
 func setup(sim: GameSim, room: Room, cam: IsoCamera, hud: Hud) -> void:
@@ -33,13 +36,11 @@ func setup(sim: GameSim, room: Room, cam: IsoCamera, hud: Hud) -> void:
 	col.add_theme_constant_override("separation", 6)
 	_panel.add_child(col)
 	Ui.label(col, 24, Ui.RED).text = "Arrange the shop"
-	for kind: String in Furniture.KINDS:
-		var info: Dictionary = Furniture.KINDS[kind]
-		var b := Ui.button(col, "%s   Rs%d" % [info.name, info.price], 17)
+	for o: Array in [["Buy something new", "seats"], ["Paint and tiles", "paint"], ["Rooms", "rooms"]]:
+		var b := Ui.button(col, o[0], 18)
 		b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		b.focus_mode = Control.FOCUS_NONE
-		b.pressed.connect(_take_new.bind(kind))
-		b.mouse_entered.connect(func() -> void: _info.text = info.help)
+		b.pressed.connect(func() -> void: shop_wanted.emit(o[1]))
 	_info = Ui.label(col, 17)
 	_info.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_info.custom_minimum_size = Vector2(270, 66)
@@ -48,21 +49,29 @@ func setup(sim: GameSim, room: Room, cam: IsoCamera, hud: Hud) -> void:
 
 func start() -> void:
 	active = true
+	_zoom = _cam.zoom
+	_cam.zoom = maxf(_cam.zoom, 7.0 + 2.4 * _sim.layout.rooms())
 	_panel.visible = true
-	_info.text = "Click something in the shop to pick it up."
+	_info.text = "Click something in the shop to move it, turn it, repaint it or sell it."
 
 
 func stop() -> void:
 	drop()
+	if active:
+		_cam.zoom = _zoom
 	active = false
 	_panel.visible = false
+
+
+func held_kind() -> String:
+	return _held.get("kind", "")
 
 
 func prompt() -> String:
 	if not _held.is_empty():
 		if _at.get("why", "") != "":
 			return _at.why[0].to_upper() + _at.why.substr(1)
-		var t := "Click to put it down" + ("" if Furniture.is_wall(_held.kind) else "      R  turn") + "      Q  put it back"
+		var t := "Click to put it down" + ("" if Furniture.is_wall(_held.kind) else "      R  turn") + "      T  colour      Q  put it back"
 		return t + ("" if _held.id < 0 else "      X  sell for Rs%d" % Furniture.resale(_held.kind))
 	if _hovered >= 0:
 		return "Click to move: %s" % Furniture.KINDS[_sim.layout.find(_hovered).kind].name
@@ -80,7 +89,7 @@ func follow(mouse: Vector2) -> void:
 	_at = {"pos": spot.pos, "turn": spot.turn, "why": _sim.layout.problem(_held.kind, spot.pos, spot.turn, _held.id)}
 	if _held.id < 0 and _at.why == "" and Furniture.KINDS[_held.kind].price > _sim.cash:
 		_at.why = "you do not have enough cash"
-	Furnish.put(_ghost, _held.kind, spot.pos, spot.turn)
+	Furnish.put(_ghost, _held.kind, spot.pos, spot.turn, _sim.layout)
 	Furnish.tint(_ghost, FITS if _at.why == "" else BLOCKED)
 
 
@@ -89,19 +98,33 @@ func click(mouse: Vector2) -> void:
 	if _held.is_empty():
 		if _hovered >= 0:
 			var o := _sim.layout.find(_hovered)
-			_hold(o.kind, o.id, o.turn)
+			_hold(o.kind, o.id, o.turn, o.color)
 			_room.piece(o.id).position.y = -50.0
 			follow(mouse)
 		return
 	var r: Dictionary
 	if _held.id < 0:
-		r = _sim.command(0, &"place", {"kind": _held.kind, "pos": _at.pos, "turn": _at.turn})
+		r = _sim.command(0, &"place", {"kind": _held.kind, "pos": _at.pos, "turn": _at.turn, "color": _held.color})
 	else:
 		r = _sim.command(0, &"move", {"id": _held.id, "pos": _at.pos, "turn": _at.turn})
 	if r.ok:
+		if _held.id >= 0 and _held.color != _sim.layout.find(_held.id).color:
+			_sim.command(0, &"recolor", {"id": _held.id, "color": _held.color})
 		_let_go()
 	else:
 		_hud.toast(r.why[0].to_upper() + r.why.substr(1))
+
+
+## The next colour, on whatever is held.
+func recolor() -> void:
+	if _held.is_empty():
+		_hud.toast("Pick something up first")
+		return
+	_held.color = (_held.color + 1) % Furniture.COLORS.size()
+	_ghost.queue_free()
+	_ghost = Furnish.build(self, _held.kind, _held.color)
+	Bazaar.dress(_ghost, _held.kind, _sim)
+	_at = {}
 
 
 func turn() -> void:
@@ -126,22 +149,23 @@ func drop() -> bool:
 		return false
 	var o := _sim.layout.find(_held.id)
 	if not o.is_empty():
-		Furnish.put(_room.piece(o.id), o.kind, o.pos, o.turn)
+		Furnish.put(_room.piece(o.id), o.kind, o.pos, o.turn, _sim.layout)
 	_let_go()
 	return true
 
 
-func _take_new(kind: String) -> void:
+func take_new(kind: String, color := 0) -> void:
 	drop()
-	_hold(kind, -1, 0)
+	_hold(kind, -1, 0, color)
 	_info.text = Furniture.KINDS[kind].help
 
 
-func _hold(kind: String, id: int, turn_: int) -> void:
-	_held = {"kind": kind, "id": id, "turn": turn_}
+func _hold(kind: String, id: int, turn_: int, color: int) -> void:
+	_held = {"kind": kind, "id": id, "turn": turn_, "color": color}
 	_at = {}
 	_hovered = -1
-	_ghost = Furnish.build(self, kind)
+	_ghost = Furnish.build(self, kind, color)
+	Bazaar.dress(_ghost, kind, _sim)
 
 
 func _let_go() -> void:
@@ -156,7 +180,7 @@ func _floor(mouse: Vector2) -> Vector2:
 	var from := _cam.project_ray_origin(mouse)
 	var dir := _cam.project_ray_normal(mouse)
 	var p := from + dir * (-from.y / dir.y)
-	return Vector2(p.x, p.z).clamp(Vector2.ZERO, ShopLayout.ROOM)
+	return Vector2(p.x, p.z).clamp(_sim.layout.bounds().position, _sim.layout.bounds().end)
 
 
 func _under(mouse: Vector2, p: Vector2) -> int:

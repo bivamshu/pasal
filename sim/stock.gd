@@ -10,6 +10,18 @@ const ITEMS := {
 	"flour": {"name": "Flour", "pack": 500.0, "unit": "g", "price": 45.0, "keeps": 30, "cold": false},
 	"chicken": {"name": "Chicken mince", "pack": 200.0, "unit": "g", "price": 110.0, "keeps": 0, "cold": true},
 	"vegetables": {"name": "Onion and tomato", "pack": 500.0, "unit": "g", "price": 50.0, "keeps": 3, "cold": false},
+	"noodles": {"name": "Noodles", "pack": 400.0, "unit": "g", "price": 70.0, "keeps": 30, "cold": false},
+	"oil": {"name": "Cooking oil", "pack": 500.0, "unit": "ml", "price": 130.0, "keeps": 60, "cold": false},
+	"rice": {"name": "Rice", "pack": 1000.0, "unit": "g", "price": 95.0, "keeps": 60, "cold": false},
+	"samosa": {"name": "Ready-made samosa", "pack": 10.0, "unit": "pieces", "price": 170.0, "keeps": 0, "cold": false},
+	"cake": {"name": "Ready-made cake", "pack": 6.0, "unit": "slices", "price": 420.0, "keeps": 1, "cold": true},
+	"beans": {"name": "Coffee beans", "pack": 250.0, "unit": "g", "price": 480.0, "keeps": 30, "cold": false},
+	"meat": {"name": "Meat for sekuwa", "pack": 500.0, "unit": "g", "price": 390.0, "keeps": 0, "cold": true},
+	"charcoal": {"name": "Charcoal", "pack": 3000.0, "unit": "g", "price": 180.0, "keeps": 60, "cold": false},
+	"lemon": {"name": "Lemon and soda", "pack": 6.0, "unit": "glasses", "price": 130.0, "keeps": 4, "cold": true},
+	"raksi": {"name": "Raksi", "pack": 1000.0, "unit": "ml", "price": 340.0, "keeps": 60, "cold": false},
+	"beer": {"name": "Beer", "pack": 6.0, "unit": "bottles", "price": 1140.0, "keeps": 60, "cold": false},
+	"rum": {"name": "Rum", "pack": 750.0, "unit": "ml", "price": 950.0, "keeps": 60, "cold": false},
 }
 const FRIDGE_DAYS := 2
 const POT_MILK := 600.0  ## ml in a pot of pure milk
@@ -17,6 +29,10 @@ const SPOON_LEAVES := 4.0
 const SPOON_SUGAR := 10.0
 const MOMO := {"flour": 12.0, "chicken": 20.0, "vegetables": 10.0}  ## for one momo
 const ACHAR := 20.0  ## vegetables for one plate
+const CHOP := {"vegetables": 60.0}  ## one portion of cut vegetables
+const NOODLES := 100.0  ## for one plate of chowmein
+const OIL := 20.0  ## for one wok
+const CHOWMEIN := {"noodles": 100.0, "vegetables": 60.0, "oil": 10.0}
 const TEA_POT := {"milk": 300.0, "leaves": 12.0, "sugar": 60.0}  ## a good pot, six cups
 
 var batches: Array[Dictionary] = []  ## item, qty, cost (per unit), day

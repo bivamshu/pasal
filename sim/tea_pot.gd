@@ -23,6 +23,11 @@ func volume() -> float:
 	return water + milk
 
 
+## No milk in it yet: this is black tea, and can still become milk tea.
+func is_black() -> bool:
+	return milk < 0.1 * volume()
+
+
 func flame() -> float:
 	return FLAMES[flame_level]
 
@@ -111,7 +116,8 @@ func judge() -> Dictionary:
 		return {"score": 0.0, "note": "the pot is empty"}
 	var faults: Array[Dictionary] = []
 	var milk_share := milk / v
-	faults.append({"cost": clampf((0.35 - milk_share) * 2.2, 0.0, 0.8), "note": "needs more milk"})
+	var black := is_black()
+	faults.append({"cost": 0.0 if black else clampf((0.35 - milk_share) * 2.2, 0.0, 0.8), "note": "needs more milk"})
 	faults.append({"cost": clampf((milk_share - 0.68) * 1.6, 0.0, 0.5), "note": "too milky"})
 	var sweet := sugar / (IDEAL_SUGAR * v)
 	faults.append({"cost": clampf((0.65 - sweet) * 0.7, 0.0, 0.45), "note": "not sweet enough"})

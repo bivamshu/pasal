@@ -1,6 +1,6 @@
 class_name TeaStation
 extends Station
-## Milk tea: water, milk, leaves, sugar, catch the boil, simmer, pour.
+## Tea: water, milk, leaves, sugar, catch the boil, simmer, pour.
 
 const POT_Y := 0.075
 const POT_H := 0.15
@@ -133,7 +133,7 @@ func steps() -> Array[Dictionary]:
 		{"text": "3 spoons of leaves, 6 of sugar", "done": brewed or (p.leaves >= 2.5 and p.sugar >= 4.5)},
 		{"text": "High flame until the milk rises", "done": brewed or p.temp > 96.0},
 		{"text": "Turn it down before it spills over", "done": brewed},
-		{"text": "Simmer until the colour is right", "done": p.strength >= 0.95},
+		{"text": "Simmer until the colour is right", "done": p.strength >= 0.95 and p.volume() > 0.02},
 		{"text": "Pour cups up to the red line", "done": sim.cups.size() > 0},
 	]
 
@@ -149,6 +149,8 @@ func status() -> String:
 		brew = "The tea is just right. A low flame keeps it hot in the pot; cups go cold."
 	elif p.strength >= 0.35:
 		brew = "The colour is coming."
+	if p.is_black() and sim.menu.has("black"):
+		brew += " No milk in it, so this pours as black tea."
 	var amount := "Pot %d%% full, %d%% milk. Leaves %d, sugar %d." % [
 		roundi(p.volume() * 100), roundi(p.milk / p.volume() * 100), roundi(p.leaves), roundi(p.sugar)]
 	return "%s\nFlame %s. %s" % [amount, FLAME_WORDS[p.flame_level], brew]

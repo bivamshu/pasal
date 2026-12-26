@@ -93,7 +93,7 @@ func show_state(_dt: float) -> void:
 		_clear(_raw_tray, 1)
 		for i in _raw_count:
 			Shapes.momo(_raw_tray, Vector3((i % 4 - 1.5) * 0.052, 0.01, (i / 4 - 2) * 0.062), Color("f7ecd6"), 0.72)
-	var waiting := sim.plates.any(func(p: Dictionary) -> bool: return not p.achar)
+	var waiting := sim.plates.any(func(p: Dictionary) -> bool: return p.kind == "momo" and not p.achar)
 	var pkey := "wait" if waiting else "none"
 	if pkey != _plate_key:
 		_plate_key = pkey

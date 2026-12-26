@@ -67,4 +67,15 @@ save("bell", tone([(880, 1), (1762, .6), (2640, .35), (3710, .2)], 1.8, 2.6), .5
 save("knob", tone([(900, .6)], .05, 70) + .5 * noise(.05, 1000, 5000) * decay(.05, 80), .4)
 save("sigh", noise(.5, 300, 1400) * np.sin(np.pi * t(.5) / .5) ** 2, .35)
 save("step", noise(.07, 80, 700) * decay(.07, 55), .35)
+fry = noise(2.4, 1500, 8000); pops = np.zeros(len(fry))
+for _ in range(90):
+    b = noise(.012, 2000, 9000) * decay(.012, 300) * rng.uniform(.4, 1); pops[(rng.integers(len(pops)) + np.arange(len(b))) % len(pops)] += b
+save("fry", .45 * fry + pops, .45)
+save("chop", noise(.05, 200, 3500) * decay(.05, 90) + .8 * tone([(190, 1), (330, .5)], .05, 60), .6)
+save("toss", noise(.16, 900, 7000) * np.sin(np.pi * t(.16) / .16) ** 2, .4)
+save("clang", tone([(320, 1), (507, .7), (1130, .4)], .5, 9), .5)
+crowd = sum(band(rng.standard_normal(int(SR * 1.8)), f, f * 1.25) * (1 + .4 * np.sin(2 * np.pi * (3 + k) * t(1.8))) for k, f in enumerate([380, 520, 700, 950, 1300]))
+save("cheer", crowd * np.minimum(t(1.8) / .15, 1) * np.exp(-1.6 * np.maximum(t(1.8) - .7, 0)), .5)
+save("pool", tone([(1750, 1), (2900, .6), (4300, .3)], .09, 60) + .3 * noise(.09, 1500, 6000) * decay(.09, 120), .5)
+save("shake", noise(.12, 1800, 7000) * np.sin(np.pi * t(.12) / .12) ** 2 + .5 * tone([(2600, 1), (3900, .5)], .12, 40), .4)
 print(sorted(p.name for p in OUT.glob("*.wav")))
