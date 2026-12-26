@@ -59,8 +59,9 @@ func _reset() -> void:
 func press(_spot: String) -> void:
 	if _closing > 0.0:
 		return
-	if sim.raw_momo.size() >= GameSim.RAW_MAX:
-		last_problem = "the tray is full, steam these first"
+	var can := sim.can_fold()
+	if not can.ok:
+		last_problem = can.why
 		sfx.play("no", 0.5)
 		return
 	_tracing = true

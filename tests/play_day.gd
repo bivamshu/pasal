@@ -15,20 +15,21 @@ func _ready() -> void:
 		print("STUCK  phase %d, at %s, holding %s, customers %s" % [sim.phase, main.at, sim.held(0), sim.customers.map(func(c: Customer) -> int: return c.state)])
 		get_tree().quit(1))
 	get_window().size = Vector2i(1280, 720)
+	Store.path = "user://test_save_%s.json" % "_".join(OS.get_cmdline_user_args())
+	DirAccess.remove_absolute(Store.path)
 	main = load("res://view/main.tscn").instantiate()
 	add_child(main)
 	sim = main.sim
 	var args := OS.get_cmdline_user_args()
 	sim.rng.seed = int(args[0]) if not args.is_empty() else 5
 	await wait(0.5)
-	for b: Button in main.hud._overlay_box.find_children("*", "Button", true, false):
-		if b.text == "Normal":
-			await click(b.get_global_rect().get_center())
+	await press("Normal")
 	await wait(0.3)
 	expect(main.running, "the start button starts the game")
 	if not main.running:
 		get_tree().quit(1)
 		return
+	await shop(ShopLayout.RACK_SPOT, "Buy supplies", {"milk": 3, "chicken": 2, "vegetables": 1})
 	await fold(10)
 	await brew()
 	await steam()
@@ -44,8 +45,69 @@ func _ready() -> void:
 	await tap(KEY_ENTER)
 	await wait(0.4)
 	expect(sim.day == 2 and main.running, "Enter starts day 2")
+	await arrange()
+	await reload()
 	print("control test: %d problems" % problems)
 	get_tree().quit(1 if problems > 0 else 0)
+
+
+## Presses the button with this text, the way a person would.
+func press(text: String) -> bool:
+	for b: Button in main.hud.find_children("*", "Button", true, false):
+		if b.is_visible_in_tree() and b.text.begins_with(text):
+			await click(b.get_global_rect().get_center())
+			return true
+	expect(false, "there is a button '%s'" % text)
+	return false
+
+
+func shop(at: Vector2, label: String, order: Dictionary) -> void:
+	if not await use(at, label, (Vector2(at.x, 0) - at).normalized() if label.ends_with("kirana") else Vector2(-1, 0)):
+		return
+	await wait(0.2)
+	var plus: Array = main.hud._overlay_box.find_children("*", "Button", true, false).filter(func(b: Button) -> bool: return b.text == "+")
+	for item: String in order:
+		for i in order[item]:
+			await click(plus[Stock.ITEMS.keys().find(item)].get_global_rect().get_center())
+	var before := sim.stock.amount(order.keys()[0])
+	await press("Buy for")
+	await wait(0.2)
+	expect(sim.stock.amount(order.keys()[0]) > before and main.running, "bought %s" % order)
+
+
+func arrange() -> void:
+	await tap(KEY_B)
+	await wait(1.0)
+	var cash := sim.cash
+	await press("Marigold pot")
+	await click(main.cam.unproject_position(Vector3(6.6, 0, 3.0)))
+	expect(sim.layout.count("plant") == 1 and sim.cash == cash - 220, "a plant bought and placed with the mouse")
+	var id: int = sim.layout.objects[1].id
+	var from: Vector2 = sim.layout.objects[1].pos
+	await click(main.cam.unproject_position(Vector3(from.x, 0.6, from.y)))
+	await tap(KEY_R)
+	await click(main.cam.unproject_position(Vector3(4.25, 0, 2.5)))
+	expect(sim.layout.find(id).pos.distance_to(from) > 0.5 and sim.layout.find(id).turn == 1, "a table picked up, turned and moved")
+	await press("Done")
+	expect(not main.builder.active, "arranging ends")
+	await tap(KEY_N)
+	expect(main.hud.overlay_open(), "the khata opens")
+	await tap(KEY_Q)
+	expect(main.running, "and closes")
+
+
+func reload() -> void:
+	var before := JSON.stringify(sim.to_data().layout)
+	var cash := sim.cash
+	main.queue_free()
+	await wait(0.2)
+	main = load("res://view/main.tscn").instantiate()
+	add_child(main)
+	sim = main.sim
+	await wait(0.3)
+	await press("Continue, day 2")
+	expect(main.running and sim.day == 2 and sim.cash == cash, "the saved shop comes back")
+	expect(JSON.stringify(sim.to_data().layout) == before, "with the furniture where it was")
 
 
 func expect(ok: bool, what: String) -> void:
@@ -188,27 +250,31 @@ func brew() -> void:
 	await spot("flame")
 	await spot("flame")
 	await until(func() -> bool: return sim.pot.strength >= 1.0)
-	for i in 3:
-		await spot("flame")
-	expect(sim.pot.flame_level == 0, "the flame knob turns off")
+	expect(sim.pot.flame_level == 1, "the flame knob turns down to low")
 	print("      pot %.2f full, judged %s, boil-overs %d" % [sim.pot.volume(), sim.pot.judge(), sim.stats.boil_overs])
-	while sim.pot.volume() > 0.2 and sim.cups.size() < 5:
-		var cups := sim.cups.size()
-		mouse_to(main.cam.unproject_position(main.station.to_global(main.station.spots.cup.pos)))
-		await get_tree().process_frame
-		button(main._mouse, true)
-		var guard := 0
-		while sim.cup_fill < 0.93 and guard < 600:
-			guard += 1
-			await get_tree().process_frame
-		button(main._mouse, false)
-		await wait(0.2)
-		if sim.cups.size() == cups:
-			expect(false, "a poured cup reaches the shelf (fill %.2f)" % sim.cup_fill)
+	while sim.pot.volume() > 0.2 and sim.cups.size() < 2:
+		if not await pour_cup():
 			break
-	expect(sim.cups.size() >= 4, "%d cups poured" % sim.cups.size())
+	expect(sim.cups.size() >= 2, "%d cups poured" % sim.cups.size())
 	await tap(KEY_Q)
 	await wait(0.6)
+
+
+func pour_cup() -> bool:
+	var cups := sim.cups.size()
+	mouse_to(main.cam.unproject_position(main.station.to_global(main.station.spots.cup.pos)))
+	await get_tree().process_frame
+	button(main._mouse, true)
+	var guard := 0
+	while sim.cup_fill < 0.93 and guard < 600:
+		guard += 1
+		await get_tree().process_frame
+	button(main._mouse, false)
+	await wait(0.2)
+	if sim.cups.size() == cups:
+		expect(false, "a poured cup reaches the shelf (fill %.2f)" % sim.cup_fill)
+		return false
+	return true
 
 
 func steam() -> void:
@@ -238,8 +304,19 @@ func serve_someone() -> void:
 			continue
 		if (sim.cups if c.order == "tea" else sim.plates).is_empty():
 			if c.order == "tea":
+				if sim.pot.volume() > 0.2 and sim.pot.strength >= 0.9:
+					await use(Vector2(1.15, 1.1), "Make tea", Vector2(0, -1))
+					await wait(1.0)
+					await pour_cup()
+					await tap(KEY_Q)
+					await wait(0.5)
+					return
+				if sim.stock.amount("milk") < 300.0:
+					await shop(ShopLayout.KIRANA_SPOT, "Buy at the kirana", {"milk": 1})
 				await brew()
 			else:
+				if sim.stock.portions(Stock.MOMO) < 10 and sim.raw_momo.size() < 10:
+					await shop(ShopLayout.KIRANA_SPOT, "Buy at the kirana", {"chicken": 1, "vegetables": 1})
 				await fold(10)
 				await steam()
 		if c.state != Customer.State.WAITING:

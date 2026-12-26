@@ -146,7 +146,7 @@ func status() -> String:
 	if p.strength >= 1.35:
 		brew = "The tea is getting bitter."
 	elif p.strength >= 0.9:
-		brew = "The tea is just right, pour it now."
+		brew = "The tea is just right. A low flame keeps it hot in the pot; cups go cold."
 	elif p.strength >= 0.35:
 		brew = "The colour is coming."
 	var amount := "Pot %d%% full, %d%% milk. Leaves %d, sugar %d." % [

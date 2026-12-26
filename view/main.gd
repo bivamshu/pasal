@@ -12,6 +12,7 @@ var cam := IsoCamera.new()
 var sfx := Sfx.new()
 var hud := Hud.new()
 var player := Actor.new()
+var builder := BuildMode.new()
 var at := Vector2(4.2, 1.5)
 var facing := Vector2(0, -1)
 var station: Station = null
@@ -46,11 +47,14 @@ func _ready() -> void:
 	player.dress(Color("d8c9a5"), "player")
 	hud.setup(sim, cam)
 	add_child(hud)
+	add_child(builder)
+	builder.setup(sim, room, cam, hud)
 	hud.start_pressed.connect(_on_start)
+	hud.continue_pressed.connect(_on_continue)
 	hud.next_day_pressed.connect(_on_next_day)
 	hud.resume_pressed.connect(_on_resume)
 	sim.event.connect(_on_event)
-	hud.show_start()
+	hud.show_start(Store.read())
 	cam.snap()
 
 
@@ -91,10 +95,13 @@ func _add_station(key: String, s: Station, x: float) -> void:
 func _process(dt: float) -> void:
 	dt = minf(dt, 0.1)
 	if running:
-		sim.tick(dt)
+		if not builder.active:
+			sim.tick(dt)
 		_move(dt)
 	_show_people(dt)
 	_show_shelves()
+	room.show_layout(sim.layout)
+	room.show_stock(sim.stock)
 	for s: Station in stations.values():
 		s.show_state(dt)
 	room.face_camera(cam._yaw)
@@ -102,21 +109,27 @@ func _process(dt: float) -> void:
 	if station != null:
 		station.drag(cam, mouse)
 		station.hovered = station.pick(cam, mouse)
+	elif builder.active:
+		builder.follow(mouse)
+		var right := Vector2(-cam.up_screen().y, cam.up_screen().x)
+		cam.focus = Vector3(3.5 + right.x * 1.1, 0.4, 2.5 + right.y * 1.1)
 	else:
 		cam.focus = Vector3(lerpf(3.5, at.x, 0.45), 0.4, lerpf(2.6, at.y, 0.45))
 	var best := _best_choice(mouse)
 	var prompt: String = "" if best.is_empty() else "E   " + best.label
 	if station != null:
 		prompt = "Q   Step back"
+	elif builder.active:
+		prompt = builder.prompt()
 	elif best.is_empty() and not sim.held(PLAYER).is_empty():
 		prompt = "Q   Put down" if sim.held(PLAYER).kind != "dirty" else "Take it to the basin"
-	hud.refresh(dt, station, prompt if running else "", _goal(), mouse)
+	hud.refresh(dt, station, prompt if running else "", "" if builder.active else _goal(), mouse)
 	_mix_sound()
 
 
 func _move(dt: float) -> void:
 	var input := Vector2.ZERO
-	if station == null:
+	if station == null and not builder.active:
 		input.x = float(Input.is_physical_key_pressed(KEY_D) or Input.is_key_pressed(KEY_RIGHT)) \
 			- float(Input.is_physical_key_pressed(KEY_A) or Input.is_key_pressed(KEY_LEFT))
 		input.y = float(Input.is_physical_key_pressed(KEY_W) or Input.is_key_pressed(KEY_UP)) \
@@ -145,7 +158,7 @@ func _move(dt: float) -> void:
 	player.position = Vector3(at.x, 0, at.y)
 	player.pose(_speed, false, facing if station == null else Vector2(0, -1), dt)
 	player.show_item(sim.held(PLAYER))
-	player.visible = station == null
+	player.visible = station == null and not builder.active
 
 
 func _show_people(dt: float) -> void:
@@ -242,7 +255,9 @@ func _choices() -> Array[Dictionary]:
 		for i: int in sim.dirty_seats:
 			out.append({"at": sim.layout.seats[i].pos, "label": "Clear the table", "do": func() -> void: _do(&"collect", {"seat": i})})
 		if sim.phase == GameSim.Phase.PREP:
+			out.append({"at": ShopLayout.RACK_SPOT - Vector2(0.4, 0), "label": "Buy supplies", "do": func() -> void: _market(false)})
 			out.append({"at": Vector2(5.75, 5.0), "label": "Open the shop", "do": func() -> void: _do(&"open_shop")})
+		out.append({"at": Vector2(ShopLayout.KIRANA_SPOT.x, 5.3), "label": "Buy at the kirana", "do": func() -> void: _market(true)})
 	else:
 		var word := "Wash up" if hold.kind == "dirty" else "Throw it away"
 		out.append({"at": Vector2(6.25, 0.95), "label": word, "do": func() -> void: _do(&"basin")})
@@ -255,7 +270,7 @@ func _choices() -> Array[Dictionary]:
 
 
 func _best_choice(mouse: Vector2) -> Dictionary:
-	if station != null or not running:
+	if station != null or not running or builder.active:
 		return {}
 	var best := {}
 	var best_score := INF
@@ -299,10 +314,14 @@ func _leave() -> void:
 
 func _goal() -> String:
 	if sim.phase == GameSim.Phase.PREP:
-		if sim.day == 1 and sim.raw_momo.is_empty():
+		if sim.day == 1 and sim.stock.amount("milk") + sim.stock.amount("chicken") < 1.0 and sim.raw_momo.is_empty():
+			return "Buy milk, chicken and vegetables\nat the supply shelf by the left wall."
+		if sim.day == 1 and sim.raw_momo.is_empty() and sim.steamer.folds.is_empty() and sim.can_fold().ok:
 			return "Fold some momo at the board on the right.\nFive make a plate."
 		if sim.day == 1 and sim.cups.is_empty() and sim.pot.volume() < 0.1 and sim.raw_momo.size() < GameSim.PLATE:
 			return "%d of 5 momo folded." % sim.raw_momo.size()
+		if sim.day == 2:
+			return "New today: press B to arrange the shop,\nand N to read your notebook."
 		return "Prepare what you think will sell,\nthen open the shop at the door."
 	if sim.day == 1 and sim.stats.served == 0:
 		for c in sim.customers:
@@ -326,6 +345,11 @@ func _unhandled_input(e: InputEvent) -> void:
 	if e is InputEventMouseMotion:
 		_mouse_aim = _mouse_aim or e.relative.length() > 3.0
 	if not running:
+		if hud.can_close and (e.is_action_pressed("ui_cancel") or e is InputEventKey and e.pressed and e.physical_keycode in [KEY_Q, KEY_N]):
+			_on_resume()
+		return
+	if builder.active:
+		_build_input(e)
 		return
 	if e is InputEventMouseButton:
 		_mouse_button(e)
@@ -341,6 +365,10 @@ func _unhandled_input(e: InputEvent) -> void:
 			KEY_C:
 				if station == null:
 					cam.turn(1)
+			KEY_N, KEY_TAB:
+				_open(func() -> void: Books.khata(hud, sim))
+			KEY_B:
+				_arrange()
 			KEY_F3:
 				hud.toggle_fps()
 			KEY_ESCAPE, KEY_P:
@@ -396,10 +424,57 @@ func _back() -> void:
 
 
 func _pause() -> void:
+	_open(hud.show_pause)
+
+
+## Stops the clock and lays a sheet over the shop.
+func _open(show: Callable) -> void:
 	running = false
 	if station != null:
 		station.release()
-	hud.show_pause()
+	show.call()
+
+
+func _market(kirana: bool) -> void:
+	_open(func() -> void: Books.market(hud, sim, kirana))
+
+
+func _arrange() -> void:
+	if sim.phase != GameSim.Phase.PREP:
+		hud.toast("You can move furniture before you open")
+	elif not sim.held(PLAYER).is_empty():
+		hud.toast("Put that down first")
+	else:
+		_leave()
+		builder.start()
+
+
+func _build_input(e: InputEvent) -> void:
+	if e is InputEventMouseButton and e.pressed:
+		match e.button_index:
+			MOUSE_BUTTON_LEFT:
+				builder.click(e.position)
+			MOUSE_BUTTON_RIGHT:
+				builder.drop()
+			MOUSE_BUTTON_WHEEL_UP:
+				cam.zoom_by(-1.0)
+			MOUSE_BUTTON_WHEEL_DOWN:
+				cam.zoom_by(1.0)
+	elif e is InputEventKey and e.pressed and not e.echo:
+		match e.physical_keycode:
+			KEY_R:
+				builder.turn()
+			KEY_X:
+				builder.sell()
+			KEY_Z:
+				cam.turn(-1)
+			KEY_C:
+				cam.turn(1)
+			KEY_Q, KEY_ESCAPE:
+				if not builder.drop():
+					builder.stop()
+			KEY_B:
+				builder.stop()
 
 
 func _notification(what: int) -> void:
@@ -409,7 +484,20 @@ func _notification(what: int) -> void:
 
 func _on_start(pace: float) -> void:
 	sim.pace = pace
+	Store.save(sim)
 	_on_resume()
+
+
+func _on_continue(saved: Dictionary) -> void:
+	if not sim.from_data(saved):
+		hud.toast("That file is not a PASAL save this version can open", 4.0)
+		return
+	Store.save(sim)
+	if sim.phase == GameSim.Phase.SUMMARY:
+		sfx.start()
+		Books.summary(hud, sim)
+	else:
+		_on_resume()
 
 
 func _on_resume() -> void:
@@ -471,7 +559,7 @@ func _on_event(kind: StringName, data: Dictionary) -> void:
 		&"served":
 			sfx.play("put")
 			_float_over(data.customer, data.word if data.note == "" else "%s, %s" % [data.word, data.note],
-				Hud.PAPER if data.score >= 0.7 else Color("ffb7a3"))
+				Ui.PAPER if data.score >= 0.7 else Color("ffb7a3"))
 		&"paid":
 			sfx.play("coin")
 			_float_over(data.customer, "+Rs%d%s" % [data.amount, " with a tip" if data.tip > 0 else ""], Color("d9f0b5"))
@@ -481,7 +569,22 @@ func _on_event(kind: StringName, data: Dictionary) -> void:
 		&"closed":
 			_leave()
 			running = false
-			hud.show_summary()
+			Store.save(sim)
+			Books.summary(hud, sim)
+		&"new_day":
+			Store.save(sim)
+		&"bought":
+			sfx.play("coin", 0.7)
+			Store.save(sim)
+		&"furnished", &"sold":
+			sfx.play("put" if kind == &"furnished" else "coin")
+			at = sim.layout.nearest_walkable(at)
+			Store.save(sim)
+		&"loan":
+			hud.toast("Your uncle lends you Rs%d. Pay him back when you can." % data.amount, 5.0)
+		&"ran_out":
+			sfx.play("no", 0.5)
+			hud.toast("That was the last of the %s" % Stock.ITEMS[data.item].name.to_lower())
 
 
 func _float_over(id: int, text: String, color: Color) -> void:

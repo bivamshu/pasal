@@ -13,17 +13,29 @@ const PLATE := 5
 const RAW_MAX := 20
 const SHELF_MAX := 6
 const WALK_SPEED := 1.7
-const ARRIVAL_GAP := 21.0
-const COST_MILK := 68.0  ## a full pot of milk, 600 ml at Rs114 a litre
-const COST_LEAVES := 2.5
-const COST_SUGAR := 1.0
-const COST_MOMO := 15.0
+const SERVICE_SECONDS := 210.0  ## arrivals are spread over this, so a busier day is a tighter one
+const COST_MOMO := 13.0  ## rough ingredient value, for naming what was wasted
+const COST_CUP := 8.0
+const START_CASH := 800.0
+const RENT := 2100.0  ## for seven days
+const WEEK := 7
+const KIRANA := 1.25  ## the corner shop costs this much more than the market
+const UNCLE := 500.0  ## what the family lends when the cash box is empty
+const SAVE_VERSION := 1
 
 var layout := ShopLayout.new()
 var rng := RandomNumberGenerator.new()
 var day := 1
 var phase := Phase.PREP
-var cash := 500.0
+var cash := START_CASH
+var ledger: Array[Dictionary] = []  ## day, what, amount: every rupee in or out, one line per kind per day
+var history: Array[Dictionary] = []  ## one line for each finished day
+var stock := Stock.new()
+var prices := {}  ## what a pack costs at the market today
+var last_order := {}
+var arrears := 0.0
+var missed_rents := 0
+var loan := 0.0
 var reputation := 0.5
 var pace := 1.0  ## above 1 spreads customers out
 var clock := 0.0
@@ -44,6 +56,7 @@ var stats := {}
 
 var _holding := {}  ## player id to "water", "milk" or "pour"
 var _next_arrival := 0.0
+var _gap := 20.0
 var _next_id := 1
 var _pour_tea := {"score": 0.0, "note": ""}  ## judged while pouring, as the pot may run dry
 
@@ -55,6 +68,10 @@ func _init(seed_value := 0) -> void:
 		rng.seed = seed_value
 	hands[0] = {}
 	_reset_stats()
+	_drift_prices()
+	# The last tenant left some dry goods behind.
+	for item: String in ["leaves", "sugar", "flour"]:
+		stock.add(item, 1, 0.0, 1)
 
 
 func tick(dt: float) -> void:
@@ -89,9 +106,9 @@ func command(player: int, action: StringName, args := {}) -> Dictionary:
 		&"release":
 			return _stop_hold(player)
 		&"add_leaves":
-			return _add_spoon("leaves", COST_LEAVES)
+			return _add_spoon("leaves", Stock.SPOON_LEAVES)
 		&"add_sugar":
-			return _add_spoon("sugar", COST_SUGAR)
+			return _add_spoon("sugar", Stock.SPOON_SUGAR)
 		&"set_tea_flame":
 			pot.flame_level = clampi(args.level, 0, 3)
 			event.emit(&"flame", {"level": pot.flame_level})
@@ -130,6 +147,14 @@ func command(player: int, action: StringName, args := {}) -> Dictionary:
 			return _basin(player)
 		&"serve":
 			return _serve(player, args.customer)
+		&"buy":
+			return _buy(args.items, args.kirana)
+		&"place":
+			return _place(args.kind, args.pos, args.turn)
+		&"move":
+			return _move(args.id, args.pos, args.turn)
+		&"sell":
+			return _sell(args.id)
 	return _no("unknown action")
 
 
@@ -159,7 +184,7 @@ func judge_item(item: Dictionary) -> Dictionary:
 		return Steamer.judge_plate(item.fold, item.raw, item.torn, item.achar, age)
 	var score: float = item.score
 	var note: String = item.note
-	var cold := clampf((age - 40.0) / 90.0, 0.0, 0.6)
+	var cold := clampf((age - 60.0) / 140.0, 0.0, 0.6)
 	if cold > 0.15:
 		note = "gone cold"
 	return {"score": clampf(score - cold, 0.0, 1.0), "note": note}
@@ -171,31 +196,82 @@ func _open_shop() -> Dictionary:
 	if phase != Phase.PREP:
 		return _no("already open")
 	phase = Phase.OPEN
-	to_arrive = clampi(6 + 2 * (day - 1) + roundi((reputation - 0.5) * 4.0), 4, 16)
+	to_arrive = expected_visitors()
 	stats.expected = to_arrive
 	_next_arrival = 2.0
+	_gap = SERVICE_SECONDS / to_arrive
 	event.emit(&"opened", {})
 	return _yes()
 
 
+## About how many people will come today, from the shop's name, its looks and its age.
+func expected_visitors() -> int:
+	var n := 6.0 + 1.3 * minf(day - 1, 7) + (reputation - 0.5) * 10.0 + layout.comfort() * 0.35
+	return clampi(roundi(n), 4, 24)
+
+
+func days_to_rent() -> int:
+	return WEEK - 1 - (day - 1) % WEEK
+
+
+func has_fridge() -> bool:
+	return layout.count("fridge") > 0
+
+
 func _close_day() -> void:
 	phase = Phase.SUMMARY
-	var waste := 0.0
-	waste += raw_momo.size() * COST_MOMO + (steamer.folds.size() + part_plate.size()) * COST_MOMO
-	waste += plates.size() * PLATE * COST_MOMO + cups.size() * 12.0
-	waste += pot.milk * COST_MILK
-	stats.waste = roundf(waste)
-	stats.profit = stats.revenue + stats.tips - stats.costs
+	var momo := raw_momo.size() + steamer.folds.size() + part_plate.size() + plates.size() * PLATE
+	var tea := cups.size() + floori(pot.volume() * TeaPot.CUPS)
+	stats.waste = roundf(minf(momo * COST_MOMO + tea * COST_CUP, stats.costs))
+	var left: Array[String] = []
+	if momo > 0:
+		left.append("%d momo" % momo)
+	if tea > 0:
+		left.append("%d cup%s of tea" % [tea, "" if tea == 1 else "s"])
+	stats.leftover = " and ".join(left)
+	var gone := stock.spoil(day, has_fridge())
+	stats.spoiled = roundf(gone.value)
+	stats.spoiled_names = gone.names
+	stats.profit = roundf(stats.revenue + stats.tips - stats.costs - stats.spoiled)
 	if stats.served + stats.lost > 0:
 		var today: float = stats.satisfaction / (stats.served + stats.lost)
-		reputation = clampf(lerpf(reputation, today, 0.5), 0.0, 1.0)
+		reputation = clampf(lerpf(reputation, today, 0.35), 0.0, 1.0)
+	if days_to_rent() == 0:
+		_pay_rent()
+	if loan > 0.0 and cash > loan + 900.0:
+		_book("Paid back uncle", -loan)
+		loan = 0.0
 	stats.lever = _biggest_lever()
+	history.append({"day": day, "served": stats.served, "expected": stats.expected, "profit": stats.profit,
+		"tea": stats.wanted.tea, "momo": stats.wanted.momo, "rent": stats.rent_paid})
 	event.emit(&"closed", stats)
+
+
+func _pay_rent() -> void:
+	stats.rent = RENT + arrears
+	stats.rent_paid = minf(stats.rent, maxf(floorf(cash), 0.0))
+	_book("Rent", -stats.rent_paid)
+	arrears = stats.rent - stats.rent_paid
+	missed_rents = 0 if arrears <= 0.0 else missed_rents + 1
+	stats.evicted = missed_rents >= 2
+
+
+## The landlord takes the room back. Skill and name survive; the furniture does not.
+func _start_over() -> void:
+	_book("Left the old shop", START_CASH - cash)
+	arrears = 0.0
+	missed_rents = 0
+	loan = 0.0
+	stock = Stock.new()
+	for item: String in ["leaves", "sugar", "flour"]:
+		stock.add(item, 1, 0.0, day)
+	layout.furnish_start()
 
 
 func _next_day() -> Dictionary:
 	if phase != Phase.SUMMARY:
 		return _no("today is not over")
+	var evicted: bool = stats.evicted
 	day += 1
 	phase = Phase.PREP
 	pot = TeaPot.new()
@@ -210,6 +286,14 @@ func _next_day() -> Dictionary:
 	for p in hands:
 		hands[p] = {}
 	_reset_stats()
+	_drift_prices()
+	if evicted:
+		_start_over()
+	# Nobody should be stuck with an empty shelf and an empty cash box.
+	if cash < 180.0 and stock.portions(Stock.TEA_POT) < 1:
+		_book("Loan from uncle", UNCLE)
+		loan += UNCLE
+		event.emit(&"loan", {"amount": UNCLE})
 	event.emit(&"new_day", {"day": day})
 	return _yes()
 
@@ -218,16 +302,28 @@ func _reset_stats() -> void:
 	stats = {
 		"served": 0, "lost": 0, "revenue": 0.0, "tips": 0.0, "costs": 0.0, "waste": 0.0,
 		"boil_overs": 0, "satisfaction": 0.0, "lost_value": 0.0, "poor": 0, "comments": [],
-		"expected": 0, "profit": 0.0, "lever": "",
+		"expected": 0, "profit": 0.0, "lever": "", "wanted": {"tea": 0, "momo": 0}, "spoiled": 0.0,
+		"spoiled_names": [], "bought": 0.0, "rent": 0.0, "rent_paid": 0.0, "evicted": false, "leftover": "",
+		"no_stock": 0,
 	}
 
 
+## Names the one thing that cost most today, with its price.
 func _biggest_lever() -> String:
+	var hungry: String = "%d %s left without eating. That is Rs%d walking down the street." % [
+		stats.lost, "person" if stats.lost == 1 else "people", stats.lost_value]
+	if stats.no_stock * 2 > stats.lost:
+		hungry = "You ran out of supplies, and %d %s left hungry. That is Rs%d lost." % [
+			stats.no_stock, "person" if stats.no_stock == 1 else "people", stats.lost_value]
 	var options: Array[Dictionary] = [
-		{"value": stats.lost_value, "text": "%d customers left hungry. That is Rs%d walking down the street." % [stats.lost, stats.lost_value]},
-		{"value": stats.waste, "text": "Rs%d of food was left over at closing." % stats.waste},
-		{"value": stats.poor * 60.0, "text": "%d customers were unhappy with the food." % stats.poor},
-		{"value": stats.boil_overs * 45.0, "text": "The tea boiled over %d times. Listen for the milk rising." % stats.boil_overs},
+		{"value": stats.lost_value * 0.7, "text": hungry},
+		{"value": stats.waste, "text": "Rs%d of cooked food went in the bin: %s." % [stats.waste, stats.leftover]},
+		{"value": stats.spoiled, "text": "Rs%d of %s went bad overnight. Buy a little less%s." % [
+			stats.spoiled, " and ".join(stats.spoiled_names), "" if has_fridge() else ", or get a fridge"]},
+		{"value": stats.poor * 60.0, "text": "%d %s unhappy with the food. Fewer will come tomorrow." % [
+			stats.poor, "person was" if stats.poor == 1 else "people were"]},
+		{"value": stats.boil_overs * 45.0, "text": "The tea boiled over %s. Listen for the milk rising." % [
+			"once" if stats.boil_overs == 1 else "%d times" % stats.boil_overs]},
 	]
 	var best := {"value": 40.0, "text": "A clean day. The street is starting to talk about you."}
 	for o in options:
@@ -236,11 +332,160 @@ func _biggest_lever() -> String:
 	return best.text
 
 
+# --- Buying and furnishing --------------------------------------------------
+
+func _drift_prices() -> void:
+	for item: String in Stock.ITEMS:
+		prices[item] = roundf(Stock.ITEMS[item].price * rng.randf_range(0.92, 1.1))
+
+
+func price_of(item: String, kirana: bool) -> float:
+	return roundf(prices[item] * (KIRANA if kirana else 1.0))
+
+
+func _buy(items: Dictionary, kirana: bool) -> Dictionary:
+	if not kirana and phase != Phase.PREP:
+		return _no("the market is only open in the morning")
+	var total := 0.0
+	var packs := 0
+	for item: String in items:
+		if not Stock.ITEMS.has(item) or items[item] < 0:
+			return _no("they do not sell that")
+		total += price_of(item, kirana) * items[item]
+		packs += items[item]
+	if packs == 0:
+		return _no("choose something first")
+	if total > cash:
+		return _no("you do not have enough cash")
+	for item: String in items:
+		if items[item] > 0:
+			stock.add(item, items[item], price_of(item, kirana), day)
+	_book("Kirana" if kirana else "Market", -total)
+	stats.bought += total
+	if not kirana:
+		last_order = items.duplicate()
+	event.emit(&"bought", {"total": total})
+	return _yes()
+
+
+func _may_furnish() -> Dictionary:
+	return _yes() if phase == Phase.PREP else _no("furniture moves only while the shop is closed")
+
+
+func _place(kind: String, pos: Vector2, turn: int) -> Dictionary:
+	var may := _may_furnish()
+	if not may.ok:
+		return may
+	if not Furniture.KINDS.has(kind):
+		return _no("nobody sells that")
+	var price: float = Furniture.KINDS[kind].price
+	if price > cash:
+		return _no("you do not have enough cash")
+	var why := layout.problem(kind, pos, turn)
+	if why != "":
+		return _no(why)
+	layout.place(kind, pos, turn)
+	_book("Furniture", -price)
+	event.emit(&"furnished", {"kind": kind})
+	return _yes()
+
+
+func _move(id: int, pos: Vector2, turn: int) -> Dictionary:
+	var may := _may_furnish()
+	if not may.ok:
+		return may
+	var o := layout.find(id)
+	if o.is_empty():
+		return _no("it is gone")
+	var why := layout.problem(o.kind, pos, turn, id)
+	if why != "":
+		return _no(why)
+	layout.move(id, pos, turn)
+	event.emit(&"furnished", {"kind": o.kind})
+	return _yes()
+
+
+func _sell(id: int) -> Dictionary:
+	var may := _may_furnish()
+	if not may.ok:
+		return may
+	var o := layout.find(id)
+	if o.is_empty():
+		return _no("it is gone")
+	if Furniture.KINDS[o.kind].has("seats") and layout.seats.size() <= Furniture.KINDS[o.kind].seats.size():
+		return _no("keep at least one table")
+	layout.remove(id)
+	_book("Furniture", Furniture.resale(o.kind))
+	event.emit(&"sold", {"kind": o.kind})
+	return _yes()
+
+
+# --- Saving -----------------------------------------------------------------
+
+const _SAVED: Array[String] = ["day", "phase", "cash", "reputation", "pace", "clock", "folds_done", "arrears",
+	"missed_rents", "loan", "cup_fill", "prices", "last_order", "stats", "ledger", "history", "cups", "plates", "part_plate", "raw_momo"]
+const _SAVED_POT: Array[String] = ["water", "milk", "leaves", "sugar", "flame_level", "temp", "foam", "strength", "boil_overs", "age"]
+const _SAVED_STEAMER: Array[String] = ["folds", "flame_level", "temp", "lid", "doneness"]
+
+
+## Only between services: with the shop open there are people in the middle of things.
+func can_save() -> bool:
+	return phase != Phase.OPEN
+
+
+func to_data() -> Dictionary:
+	var d := {"version": SAVE_VERSION, "layout": layout.to_data(), "stock": stock.batches.duplicate(true),
+		"next_id": _next_id, "pot": {}, "steamer": {}}
+	for k in _SAVED:
+		d[k] = get(k)
+	for k in _SAVED_POT:
+		d.pot[k] = pot.get(k)
+	for k in _SAVED_STEAMER:
+		d.steamer[k] = steamer.get(k)
+	return d.duplicate(true)
+
+
+## Returns false, and changes nothing, if the data is not a save this version understands.
+func from_data(d: Dictionary) -> bool:
+	if int(d.get("version", 0)) != SAVE_VERSION:
+		return false
+	for k in _SAVED + ["layout", "stock", "next_id", "pot", "steamer"]:
+		if not d.has(k):
+			return false
+	for k in _SAVED:
+		_restore(self, k, d[k])
+	for k in _SAVED_POT:
+		_restore(pot, k, d.pot.get(k, pot.get(k)))
+	for k in _SAVED_STEAMER:
+		_restore(steamer, k, d.steamer.get(k, steamer.get(k)))
+	stock.batches.assign(d.stock.duplicate(true))
+	for b in stock.batches:
+		b.day = int(b.day)
+	_next_id = int(d.next_id)
+	layout.from_data(d.layout)
+	return true
+
+
+## JSON turns whole numbers into decimals and forgets array types; this puts them back.
+static func _restore(target: Object, key: String, value: Variant) -> void:
+	var now: Variant = target.get(key)
+	if now is Array:
+		now.assign(value.duplicate(true))
+	elif now is int:
+		target.set(key, int(value))
+	elif value is Dictionary:
+		target.set(key, value.duplicate(true))
+	else:
+		target.set(key, value)
+
+
 # --- Tea --------------------------------------------------------------------
 
 func _start_hold(player: int, what: String) -> Dictionary:
 	if what in ["water", "milk"] and pot.volume() >= 0.999:
 		return _no("the pot is full")
+	if what == "milk" and stock.amount("milk") < 1.0:
+		return _short("milk")
 	if what == "pour":
 		if pot.volume() <= 0.02:
 			return _no("the pot is empty")
@@ -268,9 +513,13 @@ func _tick_holding(dt: float) -> void:
 				if pot.add_water(0.3 * dt) <= 0.0:
 					_stop_hold(player)
 			"milk":
-				var added := pot.add_milk(0.3 * dt)
-				_spend(added * COST_MILK)
+				var room := minf(0.3 * dt, 1.0 - pot.volume())
+				var got := stock.take("milk", maxf(room, 0.0) * Stock.POT_MILK)
+				stats.costs += got.cost
+				var added := pot.add_milk(got.qty / Stock.POT_MILK)
 				if added <= 0.0:
+					if stock.amount("milk") < 1.0:
+						event.emit(&"ran_out", {"item": "milk"})
 					_stop_hold(player)
 			"pour":
 				if pot.volume() > 0.02:
@@ -297,27 +546,38 @@ func _finish_cup() -> void:
 	event.emit(&"cup_ready", {"score": score})
 
 
-func _add_spoon(what: String, cost: float) -> Dictionary:
+func _add_spoon(what: String, amount: float) -> Dictionary:
 	if pot.volume() <= 0.02:
 		return _no("put some water in first")
+	if stock.amount(what) < amount:
+		return _short(what)
 	if what == "leaves":
 		pot.leaves += 1.0
 	else:
 		pot.sugar += 1.0
-	_spend(cost)
+	_use({what: amount})
 	event.emit(&"spoon", {"what": what})
 	return _yes()
 
 
 # --- Momo -------------------------------------------------------------------
 
-func _fold(score: float) -> Dictionary:
+## Asked before the hand starts, so nobody traces a whole momo for nothing.
+func can_fold() -> Dictionary:
 	if raw_momo.size() >= RAW_MAX:
-		return _no("the tray is full")
-	var made := mini(fold_yield(), RAW_MAX - raw_momo.size())
+		return _no("the tray is full, steam these first")
+	var gap := stock.missing(Stock.MOMO)
+	return _yes() if gap == "" else _short(gap)
+
+
+func _fold(score: float) -> Dictionary:
+	var can := can_fold()
+	if not can.ok:
+		return can
+	var made := mini(mini(fold_yield(), RAW_MAX - raw_momo.size()), stock.portions(Stock.MOMO))
 	for i in made:
 		raw_momo.append(clampf(score, 0.0, 1.0))
-	_spend(made * COST_MOMO)
+	_use(Stock.MOMO, made)
 	var before := fold_yield()
 	if score >= 0.6:
 		folds_done += 1
@@ -371,6 +631,9 @@ func _plate_momo() -> Dictionary:
 func _add_achar() -> Dictionary:
 	for p in plates:
 		if not p.achar:
+			if stock.amount("vegetables") < Stock.ACHAR:
+				return _short("vegetables")
+			_use({"vegetables": Stock.ACHAR})
 			p.achar = true
 			event.emit(&"spoon", {"what": "achar"})
 			return _yes()
@@ -462,8 +725,7 @@ func _tick_arrivals(dt: float) -> void:
 	if _next_arrival > 0.0:
 		return
 	to_arrive -= 1
-	var busier := 1.0 - 0.05 * minf(day - 1, 7)
-	_next_arrival = ARRIVAL_GAP * pace * busier * rng.randf_range(0.75, 1.25)
+	_next_arrival = minf(_gap, 26.0) * pace * rng.randf_range(0.7, 1.3)
 	var c := Customer.new()
 	c.id = _next_id
 	_next_id += 1
@@ -473,10 +735,11 @@ func _tick_arrivals(dt: float) -> void:
 	c.display_name = g.names[rng.randi() % 4]
 	c.look = rng.randi() % 6
 	c.order = "tea" if c.id == 1 or rng.randf() < g.tea else "momo"
-	c.patience_max = g.patience * (2.0 if c.id == 1 else 1.0) * lerpf(1.0, pace, 0.5)
+	c.patience_max = g.patience * (2.0 if c.id == 1 else 1.0) * lerpf(1.0, pace, 0.5) * (1.0 + 0.03 * layout.comfort())
 	c.patience = c.patience_max
 	c.pos = ShopLayout.STREET_IN
 	c.path = layout.find_path(c.pos, ShopLayout.QUEUE_SPOT)
+	stats.wanted[c.order] += 1
 	customers.append(c)
 	event.emit(&"arrived", {"customer": c.id})
 
@@ -555,6 +818,8 @@ func _lose_patience(c: Customer, dt: float) -> void:
 	c.comment = "I waited and waited." if c.seat >= 0 else "No clean place to sit."
 	stats.lost += 1
 	stats.lost_value += PRICES[c.order]
+	if c.seat >= 0 and not _could_make(c.order):
+		stats.no_stock += 1
 	_record(c)
 	event.emit(&"walked_out", {"customer": c.id})
 	_send_home(c)
@@ -565,7 +830,8 @@ func _pay(c: Customer) -> void:
 	var tip := 0.0
 	if c.satisfaction >= 0.85:
 		tip = roundf(price * 0.1 / 5.0) * 5.0
-	cash += price + tip
+	_book("Sales", price)
+	_book("Tips", tip)
 	stats.revenue += price
 	stats.tips += tip
 	stats.served += 1
@@ -591,9 +857,36 @@ func _send_home(c: Customer) -> void:
 
 # --- Helpers ----------------------------------------------------------------
 
-func _spend(amount: float) -> void:
-	cash -= amount
-	stats.costs += amount
+## The only place cash changes.
+func _book(what: String, amount: float) -> void:
+	if amount == 0.0:
+		return
+	cash += amount
+	if not ledger.is_empty() and ledger[-1].day == day:
+		for i in range(ledger.size() - 1, -1, -1):
+			if ledger[i].day != day:
+				break
+			if ledger[i].what == what:
+				ledger[i].amount += amount
+				return
+	ledger.append({"day": day, "what": what, "amount": amount})
+
+
+func _use(needs: Dictionary, times := 1) -> void:
+	for item: String in needs:
+		stats.costs += stock.take(item, needs[item] * times).cost
+
+
+func _short(item: String) -> Dictionary:
+	return _no("no %s left. Buy more at the supply shelf" % Stock.ITEMS[item].name.to_lower() if phase == Phase.PREP \
+		else "no %s left. The kirana next door sells it" % Stock.ITEMS[item].name.to_lower())
+
+
+func _could_make(order: String) -> bool:
+	if order == "tea":
+		return not cups.is_empty() or pot.volume() > 0.15 or stock.amount("milk") > 50.0
+	return not plates.is_empty() or raw_momo.size() + steamer.folds.size() + part_plate.size() >= PLATE \
+		or stock.portions(Stock.MOMO) >= PLATE
 
 
 func _yes() -> Dictionary:

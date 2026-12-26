@@ -48,10 +48,11 @@ func tick(dt: float) -> bool:
 	if leaves > 0.0:
 		var concentration := leaves / (IDEAL_LEAVES * v)
 		var heat := clampf((temp - 80.0) / 17.0, 0.0, 1.0)
-		var rate := 0.08 if strength < 1.0 else 0.022
+		# Once brewed, a low flame keeps tea without turning it bitter for a good while.
+		var rate := 0.08 if strength < 1.0 else (0.022 if flame_level > 1 else 0.004)
 		strength += dt * rate * concentration * heat
 	if is_ready():
-		age += dt
+		age += dt * (0.2 if temp >= 70.0 else 1.0)  # hot tea keeps, cool tea goes stale
 	if is_boiling() and milk > 0.05:
 		foam += (flame() - 0.25) * 0.34 * dt * (0.5 + milk / v)
 	else:
